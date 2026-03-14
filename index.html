@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hi Alan — Kanban</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { font-family:system-ui,-apple-system,sans-serif; background:#0a0a0a; color:#fff; min-height:100vh; padding:20px; }
+  header { text-align:center; margin-bottom:24px; }
+  header h1 { font-size:2rem; margin-bottom:4px; }
+  header p { color:#888; font-size:0.9rem; }
+  .board { display:flex; gap:16px; overflow-x:auto; padding-bottom:20px; }
+  .column { background:#161616; border-radius:12px; min-width:280px; flex:1; padding:16px; display:flex; flex-direction:column; }
+  .column-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; }
+  .column-title { font-weight:700; font-size:0.95rem; }
+  .count { background:#333; border-radius:10px; padding:2px 8px; font-size:0.75rem; color:#aaa; }
+  .cards { flex:1; min-height:60px; display:flex; flex-direction:column; gap:8px; }
+  .card { background:#222; border:1px solid #333; border-radius:8px; padding:12px; cursor:grab; transition:transform 0.1s, box-shadow 0.1s; position:relative; }
+  .card:active { cursor:grabbing; }
+  .card.dragging { opacity:0.5; transform:scale(0.95); }
+  .card-title { font-size:0.9rem; margin-bottom:6px; }
+  .card-tag { display:inline-block; font-size:0.7rem; padding:2px 8px; border-radius:4px; }
+  .tag-design { background:#2d1f5e; color:#a78bfa; }
+  .tag-dev { background:#1e3a2f; color:#6ee7b7; }
+  .tag-content { background:#3b1f1f; color:#fca5a5; }
+  .tag-ops { background:#1f2e3b; color:#93c5fd; }
+  .add-card { width:100%; background:none; border:1px dashed #333; border-radius:8px; color:#666; padding:10px; cursor:pointer; font-size:0.85rem; margin-top:8px; transition:all 0.2s; }
+  .add-card:hover { border-color:#555; color:#999; }
+  .modal-overlay { display:none; position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.7); z-index:100; justify-content:center; align-items:center; }
+  .modal-overlay.active { display:flex; }
+  .modal { background:#1a1a1a; border:1px solid #333; border-radius:12px; padding:24px; width:90%; max-width:400px; }
+  .modal h2 { font-size:1.1rem; margin-bottom:16px; }
+  .modal input, .modal select { width:100%; padding:10px; background:#222; border:1px solid #333; border-radius:6px; color:#fff; font-size:0.9rem; margin-bottom:12px; outline:none; }
+  .modal input:focus, .modal select:focus { border-color:#555; }
+  .modal-actions { display:flex; gap:8px; justify-content:flex-end; }
+  .btn { padding:8px 16px; border-radius:6px; border:none; cursor:pointer; font-size:0.85rem; }
+  .btn-primary { background:#fff; color:#000; }
+  .btn-secondary { background:#333; color:#fff; }
+  .delete-btn { position:absolute; top:6px; right:8px; background:none; border:none; color:#555; cursor:pointer; font-size:0.8rem; display:none; }
+  .card:hover .delete-btn { display:block; }
+  .delete-btn:hover { color:#f87171; }
+  .loading { text-align:center; color:#666; padding:40px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Hi Alan 👋</h1>
+  <p>Project Kanban</p>
+</header>
+
+<div class="board" id="board">
+  <div class="column" data-col="backlog">
+    <div class="column-header">
+      <span class="column-title">📋 Backlog</span>
+      <span class="count">0</span>
+    </div>
+    <div class="cards"></div>
+    <button class="add-card" onclick="openModal('backlog')">+ Add card</button>
+  </div>
+  <div class="column" data-col="todo">
+    <div class="column-header">
+      <span class="column-title">📌 To Do</span>
+      <span class="count">0</span>
+    </div>
+    <div class="cards"></div>
+    <button class="add-card" onclick="openModal('todo')">+ Add card</button>
+  </div>
+  <div class="column" data-col="in-progress">
+    <div class="column-header">
+      <span class="column-title">🔨 In Progress</span>
+      <span class="count">0</span>
+    </div>
+    <div class="cards"></div>
+    <button class="add-card" onclick="openModal('in-progress')">+ Add card</button>
+  </div>
+  <div class="column" data-col="done">
+    <div class="column-header">
+      <span class="column-title">✅ Done</span>
+      <span class="count">0</span>
+    </div>
+    <div class="cards"></div>
+    <button class="add-card" onclick="openModal('done')">+ Add card</button>
+  </div>
+</div>
+
+<div class="modal-overlay" id="modal">
+  <div class="modal">
+    <h2>New Card</h2>
+    <input type="text" id="card-title" placeholder="Card title..." autofocus>
+    <select id="card-tag">
+      <option value="dev">🟢 Dev</option>
+      <option value="design">🟣 Design</option>
+      <option value="content">🔴 Content</option>
+      <option value="ops">🔵 Ops</option>
+    </select>
+    <input type="hidden" id="card-col">
+    <div class="modal-actions">
+      <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-primary" onclick="addCard()">Add</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const SUPABASE_URL = 'https://mgdexyhvyavgvposdclx.supabase.co';
+const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im1nZGV4eWh2eWF2Z3Zwb3NkY2x4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzM1MTcxNDMsImV4cCI6MjA4OTA5MzE0M30.DgNSz1nKGLfTVmS7eygv75JdgXLl7WWopwZ9a8epPX0';
+
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+async function loadCards() {
+  const { data, error } = await sb.from('cards').select('*').order('created_at', { ascending: true });
+  if (error) { console.error(error); return; }
+
+  document.querySelectorAll('.column').forEach(col => {
+    const key = col.dataset.col;
+    const cards = data.filter(c => c.col === key);
+    const container = col.querySelector('.cards');
+    container.innerHTML = '';
+    cards.forEach(card => {
+      const el = document.createElement('div');
+      el.className = 'card';
+      el.draggable = true;
+      el.dataset.id = card.id;
+      el.dataset.col = key;
+      el.innerHTML = `
+        <div class="card-title">${esc(card.title)}</div>
+        <span class="card-tag tag-${card.tag}">${card.tag}</span>
+        <button class="delete-btn" onclick="deleteCard('${card.id}')">✕</button>
+      `;
+      el.addEventListener('dragstart', onDragStart);
+      el.addEventListener('dragend', onDragEnd);
+      container.appendChild(el);
+    });
+    col.querySelector('.count').textContent = cards.length;
+  });
+}
+
+function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+
+function openModal(col) {
+  document.getElementById('card-col').value = col;
+  document.getElementById('card-title').value = '';
+  document.getElementById('modal').classList.add('active');
+  setTimeout(() => document.getElementById('card-title').focus(), 100);
+}
+
+function closeModal() { document.getElementById('modal').classList.remove('active'); }
+
+async function addCard() {
+  const title = document.getElementById('card-title').value.trim();
+  if (!title) return;
+  const col = document.getElementById('card-col').value;
+  const tag = document.getElementById('card-tag').value;
+  
+  const { error } = await sb.from('cards').insert({ title, tag, col });
+  if (error) { console.error(error); return; }
+  
+  closeModal();
+  loadCards();
+}
+
+async function deleteCard(id) {
+  const { error } = await sb.from('cards').delete().eq('id', id);
+  if (error) { console.error(error); return; }
+  loadCards();
+}
+
+// Drag & drop
+let dragData = null;
+
+function onDragStart(e) {
+  dragData = { id: e.target.dataset.id };
+  e.target.classList.add('dragging');
+}
+
+function onDragEnd(e) { e.target.classList.remove('dragging'); dragData = null; }
+
+document.querySelectorAll('.cards').forEach(container => {
+  container.addEventListener('dragover', e => { e.preventDefault(); container.style.background = '#1a1a1a'; });
+  container.addEventListener('dragleave', () => container.style.background = '');
+  container.addEventListener('drop', async e => {
+    e.preventDefault();
+    container.style.background = '';
+    if (!dragData) return;
+    const targetCol = container.closest('.column').dataset.col;
+    
+    const { error } = await sb.from('cards').update({ col: targetCol }).eq('id', dragData.id);
+    if (error) { console.error(error); return; }
+    
+    dragData = null;
+    loadCards();
+  });
+});
+
+// Enter key in modal
+document.getElementById('card-title').addEventListener('keydown', e => { if (e.key === 'Enter') addCard(); });
+document.getElementById('modal').addEventListener('click', e => { if (e.target === document.getElementById('modal')) closeModal(); });
+
+// Initial load
+loadCards();
+
+// Real-time subscription
+sb.channel('cards-changes')
+  .on('postgres_changes', { event: '*', schema: 'public', table: 'cards' }, () => loadCards())
+  .subscribe();
+</script>
+</body>
+</html>
